@@ -2,4 +2,4 @@
 projectName: Frentity
 dependencies:
 - https://github.com/wurstscript/wurstStdlib2
-wc3Patch: v2.0
+wc3Patch: v3.0
