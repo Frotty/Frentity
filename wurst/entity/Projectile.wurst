@@ -36,6 +36,7 @@ public class Projectile extends Fx2Entity
 	private var target = NO_ENTITY
 	private OnHitListener onHit = null
 	private OnEndListener onEnd = null
+	private boolean ending = false
 
 	construct(vec3 pos, real radius, player owner, angle xyAngle, string fxpath)
 		super(owner, pos, radius, xyAngle, fxpath)
@@ -48,10 +49,16 @@ public class Projectile extends Fx2Entity
 		return fx
 
 	function onHit(OnHitListener listener)
-		hitGroup = getGroup()
+		if this.onHit != listener and this.onHit != null
+			destroy this.onHit
+		if hitGroup != null
+			hitGroup.release()
+		hitGroup = listener == null ? null : getGroup()
 		this.onHit = listener
 
 	function onEnd(OnEndListener listener)
+		if this.onEnd != null and this.onEnd != listener
+			destroy this.onEnd
 		this.onEnd = listener
 
 	function setTargetted(Entity target)
@@ -106,35 +113,47 @@ public class Projectile extends Fx2Entity
 		fx.eff.setPitch(zA)
 
 	override function update()
+		let self = this.asRef()
 		vel *= acc
 		super.update()
-		if not done
-			if onHit != null
-				forUnitsInRange(pos.toVec2(), radius) target ->
-					if not done and not hitGroup.has(target)
-						hitGroup.add(target)
-						onHit.run(target)
+		if not self.isAlive()
+			return
+		if onHit != null
+			forUnitsInRange(pos.toVec2(), radius) target ->
+				if self.isAlive() and onHit != null and not hitGroup.has(target)
+					hitGroup.add(target)
+					onHit.run(target)
+			if not self.isAlive()
+				return
 
-			if isPointTarget
-				if (use3DDistance ? pos.distanceToSq(targetPoint) : pos.toVec2().distanceToSq(targetPoint.toVec2())) < radius2
-					terminate()
-			if not done and vel.z < 0 and killZ and pos.z <= killBelowZ
+		if isPointTarget
+			if (use3DDistance ? pos.distanceToSq(targetPoint) : pos.toVec2().distanceToSq(targetPoint.toVec2())) < radius2
 				terminate()
-			if not done and timed
-				time += ANIMATION_PERIOD
-				if time >= maxTime
-					terminate()
-			if not done and ranged
-				if (use3DDistance ? startpos.distanceToSq(pos) : startpos.toVec2().distanceToSq(pos.toVec2())) > maxDist
-					terminate()
-			if not done and target.isAlive()
-				if pos.toVec2().distanceToSq(target.get().getPos().toVec2()) < radius2
-					terminate()
+				return
+		if vel.z < 0 and killZ and pos.z <= killBelowZ
+			terminate()
+			return
+		if timed
+			time += ANIMATION_PERIOD
+			if time >= maxTime
+				terminate()
+				return
+		if ranged
+			if (use3DDistance ? startpos.distanceToSq(pos) : startpos.toVec2().distanceToSq(pos.toVec2())) > maxDist
+				terminate()
+				return
+		let targetEntity = target.get()
+		if targetEntity != null and pos.toVec2().distanceToSq(targetEntity.getPos().toVec2()) < radius2
+			terminate()
 
 	override function terminate()
-		if not done
-			if onEnd != null
-				onEnd.run()
+		if done or ending
+			return
+		ending = true
+		let self = this.asRef()
+		if onEnd != null
+			onEnd.run()
+		if self.isAlive()
 			super.terminate()
 
 	ondestroy

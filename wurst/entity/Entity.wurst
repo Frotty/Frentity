@@ -16,7 +16,9 @@ import Heightmap
 UnitEntity array entities
 
 public function unit.getEntity() returns UnitEntity
-	return entities[this.getIndex()]
+	// A unit can leave the map before a caller releases its entity reference.
+	let index = this == null ? 0 : this.peekIndex()
+	return index == 0 ? null : entities[index]
 
 public function unit.setEntity(UnitEntity e)
 	entities[this.getIndex()] = e
@@ -211,6 +213,9 @@ abstract public class UnitEntity extends Entity
 			terminate()
 			error("Trying to assign entity to unit that already has an entity")
 			return
+		else if actor.getIndex() == 0
+			terminate()
+			return
 
 		actor..setEntity(this)..addAbility(HEIGHT_ENABLER)..removeAbility(HEIGHT_ENABLER)
 		if DYNAMIC_Z
@@ -346,4 +351,8 @@ init
 	EventListener.add(EVENT_PLAYER_UNIT_PICKUP_ITEM, () -> onItemPickup())
 	EventListener.add(EVENT_PLAYER_UNIT_DROP_ITEM, () -> onItemDrop())
 	EventListener.add(EVENT_PLAYER_UNIT_USE_ITEM, () -> onItemUse())
+	onUnitDeindex() ->
+		let e = getIndexingUnit().getEntity()
+		if e != null
+			e.terminate()
 

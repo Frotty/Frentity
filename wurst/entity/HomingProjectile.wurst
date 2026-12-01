@@ -32,6 +32,8 @@ public class HomingProjectile extends Projectile
 		activate()
 
 	function onTargetReached(OnReachedListener listener)
+		if onTargetReached != null and onTargetReached != listener
+			destroy onTargetReached
 		this.onTargetReached = listener
 
 	override function update()
@@ -46,7 +48,10 @@ public class HomingProjectile extends Projectile
 		let dist = pos.distanceToSq(tpos + vec3(0, 0, homingTarget.radius))
 		let anglexy = pos.angleTo2d(tpos)
 		if not done and onTargetReached != null and dist < radii
+			let self = this.asRef()
 			onTargetReached.run(homingTarget)
+			if not self.isAlive()
+				return
 
 		if not done
 			switch htype

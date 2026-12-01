@@ -10,6 +10,7 @@ import ErrorHandling
 import UnitIndexer
 import Frentity
 import ClosureEvents
+import ArrayList
 
 /*
  * Use Frentity Buffs for your custom buff needs.
@@ -30,79 +31,126 @@ import ClosureEvents
 
 public constant BUFF_ANIM_PERIOD = 0.25
 LinkedList<Buff> array buffMap
+int nextBuffGeneration = 0
 
 public function unit.hasBuffs() returns boolean
-	return buffMap[this.getIndex()] != null
+	let buffs = this.getBuffs()
+	return buffs != null and not buffs.isEmpty()
 
 public function unit.addBuff(Buff buffObj)
 	if buffObj == null or this == null
 		error("Cannot add null buff or null target")
 		return
-	if not this.hasBuffs()
-		buffMap[this.getIndex()] = new LinkedList<Buff>()..add(buffObj)
-	else
-		buffMap[this.getIndex()].add(buffObj)
+	let index = this.getIndex()
+	if index == 0
+		return
+	var buffs = buffMap[index]
+	if buffs == null
+		buffs = new LinkedList<Buff>()
+		buffMap[index] = buffs
+	buffs.add(buffObj)
 
 public function unit.hasBuff(int buffTypeId) returns boolean
 	return this.getBuff(buffTypeId) != null
 
 /** The first buff on this unit whose buff object id matches, or null. */
 public function unit.getBuff(int buffId) returns Buff
-	if this.hasBuffs()
-		for b in this.getBuffs()
+	let buffs = this.getBuffs()
+	if buffs != null
+		for b in buffs
 			if b.buffData.buffId == buffId
 				return b
 	return null
 
 
 public function unit.removeBuff(Buff bff)
-	if this.hasBuffs()
-		let itr = this.getBuffs().iterator()
-		for b from itr
-			if b == bff
-				itr.remove().terminate()
-		itr.close()
+	let buffs = this.getBuffs()
+	if bff != null and buffs != null and buffs.remove(bff)
+		this.removeEmptyBuffList(buffs)
+		bff.terminate()
 
 public function unit.removeBuffById(int buffId)
-	if this.hasBuffs()
-		let itr = this.getBuffs().iterator()
-		for b from itr
-			if b.buffData.buffId == buffId
-				itr.remove().terminate()
-		itr.close()
+	let buffs = this.getBuffs()
+	if buffs != null and not buffs.isEmpty()
+		let snapshot = snapshotBuffs(buffs)
+		for i = 0 to snapshot.size() - 1
+			let entry = snapshot.get(i)
+			if entry.isLive() and entry.instance.buffData.buffId == buffId
+				this.removeBuff(entry.instance)
+		destroy snapshot
 
 public function unit.getBuffs() returns LinkedList<Buff>
-	return buffMap[this.getIndex()]
+	// A source removed while a projectile was in flight may still occur in the damage event.
+	let index = this == null ? 0 : this.peekIndex()
+	return index == 0 ? null : buffMap[index]
+
+function unit.removeEmptyBuffList(LinkedList<Buff> buffs)
+	if buffs.isEmpty()
+		buffMap[this.peekIndex()] = null
+		destroy buffs
 
 public function unit.clearBuffs()
 	let buffs = this.getBuffs()
 	if buffs != null
-		// Detach the list first: terminate() destroys the buff, whose ondestroy unlinks it from
-		// the unit's list. Iterating a list that is being mutated underneath uses LinkedList's
-		// single shared static iterator and skips or repeats entries.
-		buffMap[this.getIndex()] = null
-		while buffs.size() > 0
-			buffs.dequeue().terminate()
+		// An end callback may destroy or transfer other buffs on the same unit.
+		buffMap[this.peekIndex()] = null
+		let snapshot = snapshotBuffs(buffs)
 		destroy buffs
+		for i = 0 to snapshot.size() - 1
+			let entry = snapshot.get(i)
+			if entry.isLive() and entry.instance.target == this
+				entry.instance.terminate()
+		destroy snapshot
 
 public function unit.transferBuffs(unit otherEntity)
-	if otherEntity == null
-		error("Target Entity may not be null")
-	if this == null
-		error("Origin Entity may not be null")
+	if otherEntity == null or this == null
+		error("Cannot transfer buffs with a null endpoint")
+		return
+	if this == otherEntity or not otherEntity.isAlive()
+		return
 	let buffs = this.getBuffs()
 
 	if buffs == null or buffs.size() == 0
 		return
 
-	// Same reason as clearBuffs: apply() re-registers the buff on the other unit, which unlinks it
-	// from this one's list.
-	buffMap[this.getIndex()] = null
-	while buffs.size() > 0
-		let bff = buffs.dequeue()
-		if not bff.done
-			bff.apply(otherEntity)
+	// Reapplying registers each surviving buff on its destination.
+	buffMap[this.peekIndex()] = null
+	let snapshot = snapshotBuffs(buffs)
 	destroy buffs
+	for i = 0 to snapshot.size() - 1
+		let entry = snapshot.get(i)
+		if entry.isLive() and entry.instance.target == this
+			if otherEntity.isAlive()
+				entry.instance.apply(otherEntity)
+			else
+				entry.instance.terminate()
+	destroy snapshot
+
+tuple buffRef(Buff instance, int generation)
+
+function buffRef.isLive() returns boolean
+	return not this.instance.done and this.instance.generation == this.generation
+
+function snapshotBuffs(LinkedList<Buff> buffs) returns ArrayList<buffRef>
+	let snapshot = new ArrayList<buffRef>(buffs.size())
+	for bff in buffs
+		snapshot.add(buffRef(bff, bff.generation))
+	return snapshot
+
+function unit.applyDamageModifiers(boolean attack)
+	let buffs = this.getBuffs()
+	if buffs != null and not buffs.isEmpty()
+		// Nested damage and modifier callbacks can remove another buff and recycle its id.
+		let snapshot = snapshotBuffs(buffs)
+		for i = 0 to snapshot.size() - 1
+			let entry = snapshot.get(i)
+			let bff = entry.instance
+			if entry.isLive() and bff.target == this
+				if attack
+					bff.attackModifier()
+				else
+					bff.defenseModifier()
+		destroy snapshot
 
 public abstract class Buff
 	use LinkedListModule
@@ -111,8 +159,10 @@ public abstract class Buff
 	real duration
 	buffTuple buffData
 	var done = false
+	let generation = nextBuffGeneration
 
 	construct(real duration, buffTuple buffData)
+		nextBuffGeneration++
 		this.duration = duration
 		this.buffData = buffData
 
@@ -146,6 +196,7 @@ public abstract class Buff
 			destroy this
 
 	ondestroy
+		done = true
 		if target != null
 			target.removeAbility(buffData.buffId)
 			// Unlink directly. removeBuff() opens an iterator over the same list and calls
@@ -153,52 +204,106 @@ public abstract class Buff
 			let buffs = target.getBuffs()
 			if buffs != null
 				buffs.remove(this)
+				target.removeEmptyBuffList(buffs)
 			target.removeAbility(buffData.abilId)
 		target = null
 
-init
-	// Call attack and defense modifiers of buffs
-	DamageEvent.addListener() ->
-		let def = GetTriggerUnit()
-		let att = GetEventDamageSource()
-		if DISABLE_TEAMATTACK and (def.getOwner().isAllyOf(att.getOwner()) or def.getOwner() == att.getOwner())
+function applyDamageBuffs(unit att, unit def)
+	if DISABLE_TEAMATTACK and att != null and def != null
+		let attackerOwner = att.getOwner()
+		let defenderOwner = def.getOwner()
+		if attackerOwner != null and defenderOwner != null and (defenderOwner == attackerOwner or defenderOwner.isAllyOf(attackerOwner))
 			// Falsify teamattacks
 			if DamageEvent.getAmount() > 0.5
 				DamageEvent.setAmount(0)
 				if SHOW_SQUARE
 					new TextTagEntity(def.getPos().toVec3(), vec3(GetRandomReal(-2,2),GetRandomReal(-2,2),GetRandomReal(8,10)), getSquare(), 10, .8,
 						colorA(GetRandomInt(150,250),GetRandomInt(125,150),GetRandomInt(125,150), 255))
-		else
-			// Modifiers may terminate their own buff (ShieldBuff does when it is used up), which
-			// unlinks it from the list being walked, so walk a copy.
-			if att.hasBuffs()
-				let attBuffs = att.getBuffs().copy()
-				for bff in attBuffs
-					if not bff.done
-						bff.attackModifier()
-				destroy attBuffs
+			return
+	att.applyDamageModifiers(true)
+	def.applyDamageModifiers(false)
 
-			if def.hasBuffs()
-				let defBuffs = def.getBuffs().copy()
-				for bff in defBuffs
-					if not bff.done
-						bff.defenseModifier()
-				destroy defBuffs
+init
+	DamageEvent.addListener() ->
+		applyDamageBuffs(DamageEvent.getSource(), DamageEvent.getTarget())
 
 	// Update the buff display on unit upgrade
 	EventListener.add(EVENT_PLAYER_UNIT_UPGRADE_FINISH) ->
 		let upg = GetTriggerUnit()
-		if upg.getIndex() > 0
-			doAfter(0.01) ->
-				if upg.hasBuffs()
-					let buffs = upg.getBuffs().copy()
-					for bff in buffs
-						if not bff.done
-							bff.refresh(true)
-					destroy buffs
+		doAfter(0.01) ->
+			let buffs = upg.getBuffs()
+			if buffs != null
+				let snapshot = snapshotBuffs(buffs)
+				for i = 0 to snapshot.size() - 1
+					let entry = snapshot.get(i)
+					if entry.isLive() and entry.instance.target == upg
+						entry.instance.refresh(true)
+				destroy snapshot
 
 	// Remove buffs when a unit dies and all other triggers fired.
 	EventListener.add(EVENT_PLAYER_UNIT_DEATH) ->
-		let u = GetTriggerUnit()
-		u.clearBuffs()
+		GetTriggerUnit().clearBuffs()
+
+	onUnitDeindex() ->
+		getIndexingUnit().clearBuffs()
+
+class TestBuff extends Buff
+	int applications = 0
+	int defenses = 0
+
+	construct()
+		super(10., buffTuple(0, 0))
+
+	override function apply(unit u)
+		target = u
+		u.addBuff(this)
+		applications++
+
+	override function defenseModifier()
+		defenses++
+
+class ReplacingTestBuff extends TestBuff
+	TestBuff nextBuff
+	TestBuff replacement = null
+
+	construct(TestBuff nextBuff)
+		this.nextBuff = nextBuff
+
+	override function defenseModifier()
+		nextBuff.terminate()
+		replacement = new TestBuff()..apply(target)
+
+@Test function deindexedAttackerStillAllowsDefenseModifiers()
+	let source = CreateUnit(Player(0), 'hfoo', 0., 0., 0.)
+	let defender = CreateUnit(Player(1), 'hfoo', 0., 0., 0.)
+	new UnitIndex(source)
+	new UnitIndex(defender)
+	let shield = new TestBuff()..apply(defender)
+	source.deindex().assertTrue()
+	applyDamageBuffs(source, defender)
+	shield.defenses.assertEquals(1)
+	defender.clearBuffs()
+	defender.deindex()
+
+@Test function replacedBuffDoesNotJoinAnOngoingModifierPass()
+	let defender = CreateUnit(Player(1), 'hfoo', 0., 0., 0.)
+	new UnitIndex(defender)
+	let victim = new TestBuff()
+	let first = new ReplacingTestBuff(victim)..apply(defender)
+	victim.apply(defender)
+	applyDamageBuffs(null, defender)
+	first.replacement.defenses.assertEquals(0)
+	defender.clearBuffs()
+	defender.hasBuffs().assertFalse()
+	defender.deindex()
+
+@Test function transferringToTheSameUnitKeepsTheOriginalAttachment()
+	let target = CreateUnit(Player(1), 'hfoo', 0., 0., 0.)
+	new UnitIndex(target)
+	let existing = new TestBuff()..apply(target)
+	target.transferBuffs(target)
+	existing.applications.assertEquals(1)
+	target.removeBuff(existing)
+	target.hasBuffs().assertFalse()
+	target.deindex()
 

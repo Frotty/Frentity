@@ -45,10 +45,7 @@ public module DupletListModule
 
 	function removeFromActive()
 		activeSize--
-		// Step every iterator parked on this node past it, while next is still valid.
-		for i = 0 to openIteratorCount - 1
-			if openIterators[i].current == this
-				openIterators[i].current = next
+		advanceIterators()
 		if this != firstActive
 			prev.next = next
 		else
@@ -68,6 +65,7 @@ public module DupletListModule
 
 	function removeFromInactive()
 		inactiveSize--
+		advanceIterators()
 		if this != firstInactive
 			prev.next = next
 		else
@@ -84,6 +82,12 @@ public module DupletListModule
 		linked = false
 		prev = null
 		next = null
+
+	private function advanceIterators()
+		// Step every iterator parked on this node past it, while next is still valid.
+		for i = 0 to openIteratorCount - 1
+			if openIterators[i].current == this
+				openIterators[i].current = next
 	
 	function addToActive()
 		activeSize++
@@ -117,12 +121,18 @@ public module DupletListModule
 	
 	/** an iterator which iterates over all instances of this class */
 	static function iterator() returns Iterator
-		return new Iterator()
+		return new Iterator(false)
+
+	static function inactiveIterator() returns Iterator
+		return new Iterator(true)
 		
 	static class Iterator
-		DupletListModule.thistype current = firstActive
+		DupletListModule.thistype current = null
+		private boolean inactive
 
-		construct()
+		construct(boolean inactive)
+			this.inactive = inactive
+			reset()
 			openIterators[openIteratorCount] = this
 			openIteratorCount++
 
@@ -138,7 +148,7 @@ public module DupletListModule
 			destroy this
 
 		function reset()
-			current = firstActive
+			current = inactive ? firstInactive : firstActive
 
 		ondestroy
 			// Compact the open-iterator list. Iterators are closed in any order, so find this one.
@@ -230,3 +240,17 @@ function clearNodes()
 	visited.assertEquals("1,3,")
 	secondNode.activate()
 	clearNodes()
+
+@Test function inactiveIteratorSurvivesActivationAndRemoval()
+	let first = newNode(1)..deactivate()
+	let second = newNode(2)..deactivate()
+	let third = newNode(3)..deactivate()
+	let itr = IterNode.inactiveIterator()
+	(itr.next() == first).assertTrue()
+	first.activate()
+	destroy second
+	(itr.next() == third).assertTrue()
+	itr.hasNext().assertFalse()
+	itr.close()
+	destroy third
+	destroy first
