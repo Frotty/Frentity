@@ -2,6 +2,8 @@ package EntityManagement
 import public Entity
 import Buff
 
+boolean running = false
+
 function updateActiveEntities()
 	let activeItr = Entity.iterator()
 	for e from activeItr
@@ -10,10 +12,11 @@ function updateActiveEntities()
 	activeItr.close()
 
 function updateInactiveEntities()
-	var e = Entity.firstInactive
-	while e != null
-		e.slowUpdate()
-		e = e.next
+	let inactiveItr = Entity.inactiveIterator()
+	for e from inactiveItr
+		if not e.done
+			e.slowUpdate()
+	inactiveItr.close()
 
 function updateBuffs()
 	let buffItr = Buff.iterator()
@@ -22,13 +25,12 @@ function updateBuffs()
 			b.update()
 	buffItr.close()
 
+/** Starts the timers once. Returns false if they were already running. */
 public function startEntityLoop() returns boolean
+	if running
+		return false
+	running = true
 	getTimer().startPeriodic(ANIMATION_PERIOD, function updateActiveEntities)
 	getTimer().startPeriodic(BUFF_ANIM_PERIOD, function updateBuffs)
 	getTimer().startPeriodic(1.0, function updateInactiveEntities)
-	// Remove buffs when unit leaves the map
-	onUnitDeindex() ->
-		let e = getIndexingUnit().getEntity()
-		if e != null
-			e.terminate()
 	return true

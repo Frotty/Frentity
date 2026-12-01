@@ -64,9 +64,10 @@ public class ShieldBuff extends NormalBuff
 		blockAmount = amount
 
 	override function update()
-		super.update()
 		if blockAmount <= 0
 			terminate()
+		else
+			super.update()
 
 	override function apply(unit target)
 		if target.isAlive()
