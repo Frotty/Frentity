@@ -1,12 +1,13 @@
 package Heightmap
 import TerrainUtils
-import HashMap
+import Table
 import MapBounds
 import Execute
 
 tuple quad(int id, int x, int y, vec2 botLeft, real z1, real z2, real z3, real z4)
 
 quad array quads
+real array vertexSamples
 
 /** Source for the cached terrain vertices. The default reads rendered terrain, which can differ
     between clients. Maps using height-dependent gameplay should override this in Heightmap_config
@@ -52,32 +53,52 @@ public function vec2.getHeightMap() returns real
         let weight3 = 1 - weight1 - weight2
         return weight1 * quad.z3 + weight2 * quad.z2 + weight3 * quad.z1
 
+function sampleColumn(int x, Table samples)
+    let worldX = boundMin.x + x * 128.
+    for y = 0 to TILES_Y - 1
+        let index = x + TILES_X * y
+        let z = sampleHeightmapTerrainZ(vec2(worldX, boundMin.y + y * 128.))
+        if isLua
+            vertexSamples[index] = z
+        else
+            samples.saveReal(index, z)
+
+@inline function readSample(int index, Table samples) returns real
+    return isLua ? vertexSamples[index] : samples.loadReal(index)
+
+function fillColumn(int x, Table samples)
+    let worldX = boundMin.x + x * 128.
+    for y = 0 to TILES_Y - 2
+        let index = x + TILES_X * y
+        let north = index + TILES_X
+        quads[index] = quad(index, x, y, vec2(worldX, boundMin.y + y * 128.),
+            readSample(index, samples), readSample(index + 1, samples),
+            readSample(north, samples), readSample(north + 1, samples))
+
 /** Rebuild synchronously after changing synchronized source data. */
 public function rebuildHeightmap()
-    let zMap = new HashMap<int, real>
-    /* Read the column before advancing. Incrementing first walked x over 1..TILES_X, which sampled
-       one column off the east edge and left column 0 of every row unwritten - and the out-of-range
-       write for x == TILES_X landed on index TILES_X * (y + 1), i.e. column 0 of the next row. */
-    let xRef = new Reference(0)
-    while xRef.val < TILES_X
-        execute() ->
-            let x = xRef.val
-            xRef.val++
-            for y = 0 to TILES_Y - 1
-                let tile = tile(x, y)
-                zMap.put(tile.id, sampleHeightmapTerrainZ(tile.toVec2()))
+    // Sample all vertices before publishing any quads. Jass has a fixed array limit and
+    // needs a new thread per column to stay within the operation limit.
+    if isLua
+        for x = 0 to TILES_X - 1
+            sampleColumn(x, null)
+        for x = 0 to TILES_X - 2
+            fillColumn(x, null)
+    else
+        let samples = new Table()
+        for x = 0 to TILES_X - 1
+            execute(() -> sampleColumn(x, samples))
+        for x = 0 to TILES_X - 2
+            execute(() -> fillColumn(x, samples))
+        destroy samples
 
-
-    xRef.val = 0
-    while xRef.val < TILES_X - 1
-        execute() ->
-            let x = xRef.val
-            xRef.val++
-            for y = 0 to TILES_Y - 2
-                quads[x + TILES_X * y] = quad(x + TILES_X * y, x, y, vec2(boundMin.x + x * 128, boundMin.y + y * 128), zMap.get(tile(x, y).id), zMap.get(tile(x + 1, y).id), zMap.get(tile(x, y + 1).id), zMap.get(tile(x + 1, y + 1).id))
-
-    destroy zMap
-    destroy xRef
+@Test function stagingPreservesFractionalVertexHeights()
+    let samples = new Table()
+    samples.saveReal(0, 0.0004)
+    samples.saveReal(1, -0.0004)
+    readSample(0, samples).assertEquals(0.0004, 0.00001)
+    readSample(1, samples).assertEquals(-0.0004, 0.00001)
+    destroy samples
 
 init
     rebuildHeightmap()
